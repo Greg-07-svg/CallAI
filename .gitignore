@@ -1,2 +1,11 @@
+# Credenciales y variables de entorno (NUNCA subir a Git)
 .env
-qr-whatsapp.html
+.env.*
+
+# Archivos temporales de QR
+**/qr-whatsapp.html
+
+# Datos privados de clientes reales (solo se versiona la carpeta _plantilla)
+clientes/*
+!clientes/_plantilla/
+!clientes/_plantilla/**

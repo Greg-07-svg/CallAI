@@ -52,7 +52,7 @@ $html = @"
     <h2>Conectar WhatsApp — <code>$InstanceName</code></h2>
     <p>Abrí WhatsApp en tu celular &rarr; <b>Dispositivos vinculados</b> &rarr; <b>Vincular un dispositivo</b></p>
     <img src="$qrBase64" alt="QR WhatsApp" />
-    <p style="font-size: 0.9rem; color: #94a3b8; margin-top: 1rem;">Si el QR vence, volvé a correr <code>.\conectar-whatsapp.ps1</code></p>
+    <p style="font-size: 0.9rem; color: #94a3b8; margin-top: 1rem;">Si el QR vence, volvé a correr <code>.\scripts\conectar-whatsapp.ps1</code></p>
   </div>
 </body>
 </html>
