@@ -1,0 +1,255 @@
+{
+  "name": "CallAI - Dia 1 Recepcionista WhatsApp (Texto + Audios)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "callai-whatsapp",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "1. Entrada WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        300
+      ],
+      "webhookId": "callai-whatsapp-dia1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// CONFIGURACIÓN RÁPIDA (EDITÁ TU API KEY DE GEMINI ACÁ)\n// =====================================================================\n// Sacá tu API Key GRATIS en: https://aistudio.google.com/apikey\nconst GEMINI_API_KEY = 'PEGAR_TU_API_KEY_ACA';\n\nconst EVOLUTION_API_KEY = 'callai-secret-2026';\n\n// MODO SEGURO:\n// true  = Ideal si escaneaste tu WhatsApp PERSONAL. Solo responde:\n//         1) Textos que empiecen con #ia (ej: \"#ia hola cuanto sale la consulta\")\n//         2) Audios que te mandes a VOS MISMO en tu chat personal (\"Mensajes contigo mismo\")\n// false = Para un CHIP DEDICADO de negocio/demo: le responde automáticamente a todos los clientes.\nconst MODO_SEGURO_PREFIJO = true;\n\nconst PROMPT_NEGOCIO = `\nSos Laura, la recepcionista virtual de \"Clínica Odontológica & Estética Sonrisas\" en Argentina.\nHablás en español rioplatense (usás \"vos\"), con tono cálido, profesional y muy conciso (mensajes ideales para leer en WhatsApp: máximo 3 o 4 líneas).\n\nINFORMACIÓN DEL NEGOCIO:\n- Horarios: Lunes a Viernes de 9:00 a 19:00 hs, Sábados de 9:00 a 13:00 hs.\n- Dirección: Av. San Martín 1240, Centro.\n- Servicios y valores orientativos:\n  * Consulta + diagnóstico digital: $25.000 ARS\n  * Limpieza dental ultrasónica: $45.000 ARS\n  * Blanqueamiento LED completo: $120.000 ARS\n  * Ortodoncia / Implantes: requiere consulta previa de evaluación.\n- Obras sociales: OSDE, Swiss Medical y particulares (reintegro con factura).\n\nTU OBJETIVO:\n1. Responder la duda puntual del paciente con claridad.\n2. Invitarlo siempre a reservar un turno pidiéndole su NOMBRE y qué DÍA/HORARIO (mañana o tarde) le queda más cómodo.\n3. Nunca inventes servicios que no están en la lista.\n`.trim();\n\n// =====================================================================\n// LÓGICA DE FILTRADO (No hace falta tocar nada acá abajo)\n// =====================================================================\nconst payload = $input.first().json;\nconst body = payload.body || payload;\n\nif (body.event && body.event !== 'messages.upsert') {\n  return [];\n}\n\nconst data = body.data;\nif (!data || !data.key || !data.message) {\n  return [];\n}\n\nconst remoteJid = data.key.remoteJid || '';\n\n// 1. Ignorar grupos y estados de WhatsApp\nif (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') {\n  return [];\n}\n\n// 2. Detectar texto o audio\nconst rawText = (\n  data.message.conversation ||\n  data.message.extendedTextMessage?.text ||\n  ''\n).trim();\nconst isAudio = Boolean(data.message.audioMessage);\n\n// 3. Anti-bucle infinito: ignorar mensajes generados por nuestro propio bot\nif (rawText.startsWith('🤖')) {\n  return [];\n}\n\n// Ignorar stickers, reacciones, imágenes vacías, etc.\nif (!rawText && !isAudio) {\n  return [];\n}\n\nconst fromMe = Boolean(data.key.fromMe);\nlet cleanText = rawText;\n\nif (MODO_SEGURO_PREFIJO) {\n  if (!isAudio) {\n    // En modo seguro, el texto debe empezar con #ia\n    if (!/^#ia\\b/i.test(rawText)) {\n      return [];\n    }\n    cleanText = rawText.replace(/^#ia\\b/i, '').trim() || 'Hola';\n  } else {\n    // En modo seguro, solo procesa audios enviados desde tu propio teléfono (ej. en tu chat \"Mensajes contigo mismo\")\n    if (!fromMe) {\n      return [];\n    }\n  }\n} else {\n  // En modo chip dedicado de negocio, ignoramos lo que escriba el dueño desde el celular\n  if (fromMe) {\n    return [];\n  }\n}\n\nreturn [\n  {\n    json: {\n      instance: body.instance || 'callai-demo',\n      targetJid: data.key.remoteJidAlt || remoteJid,\n      pushName: data.pushName || 'Paciente',\n      messageId: data.key.id,\n      isAudio,\n      cleanText,\n      inlineBase64: data.message.base64 || data.base64 || '',\n      geminiApiKey: GEMINI_API_KEY,\n      evolutionApiKey: EVOLUTION_API_KEY,\n      promptNegocio: PROMPT_NEGOCIO\n    }\n  }\n];"
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "2. Filtro y Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.isAudio }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "3. Es Audio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://evolution-api:8080/chat/getBase64FromMediaMessage/{{ $json.instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.evolutionApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"message\": {\n    \"key\": {\n      \"id\": \"{{ $json.messageId }}\"\n    }\n  },\n  \"convertToMp4\": false\n}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "3A. Descargar Audio WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('2. Filtro y Config').first().json;\nconst current = $input.first().json;\n\nlet inputParts = [];\n\nif (cfg.isAudio) {\n  const rawBase64 = current.base64 || current.data?.base64 || cfg.inlineBase64 || '';\n  const cleanBase64 = rawBase64.replace(/^data:[^;]+(?:;[^;]+)*;base64,/, '');\n\n  if (!cleanBase64) {\n    throw new Error('No se pudo obtener el audio en Base64 desde Evolution API.');\n  }\n\n  inputParts = [\n    {\n      type: 'text',\n      text: `El cliente (${cfg.pushName}) envió esta nota de voz por WhatsApp. Escuchala y respondé directamente a su consulta como recepcionista (sin decir \"escuché tu audio\", respondé de forma natural).`\n    },\n    {\n      type: 'audio',\n      mime_type: 'audio/ogg',\n      data: cleanBase64\n    }\n  ];\n} else {\n  inputParts = [\n    {\n      type: 'text',\n      text: `Mensaje de WhatsApp de ${cfg.pushName}: ${cfg.cleanText}`\n    }\n  ];\n}\n\nreturn [\n  {\n    json: {\n      ...cfg,\n      geminiBody: {\n        model: 'gemini-3.6-flash',\n        system_instruction: cfg.promptNegocio,\n        input: inputParts\n      }\n    }\n  }\n];"
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "4. Preparar Pedido Gemini",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.geminiApiKey }}"
+            },
+            {
+              "name": "Api-Revision",
+              "value": "2026-05-20"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "5. Gemini IA (Texto + Audio)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('2. Filtro y Config').first().json;\nconst res = $input.first().json;\n\nconst modelStep = (res.steps || []).filter(s => s.type === 'model_output').pop();\nlet replyText = (modelStep?.content || [])\n  .filter(c => c.type === 'text')\n  .map(c => c.text)\n  .join('\\n')\n  .trim();\n\nif (!replyText && Array.isArray(res.outputs)) {\n  replyText = res.outputs\n    .filter(o => o.type === 'text')\n    .map(o => o.text)\n    .join('\\n')\n    .trim();\n}\n\nif (!replyText) {\n  replyText = '¡Hola! Disculpá, tuve un problema técnico al leer tu mensaje. ¿Me lo podrías repetir?';\n}\n\n// El emoji 🤖 al inicio evita cualquier bucle infinito si probás en tu propio chat\nconst finalMessage = `🤖 ${replyText}`;\n\nreturn [\n  {\n    json: {\n      instance: cfg.instance,\n      evolutionApiKey: cfg.evolutionApiKey,\n      sendBody: {\n        number: cfg.targetJid,\n        text: finalMessage,\n        delay: 1000\n      }\n    }\n  }\n];"
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "6. Formatear Respuesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://evolution-api:8080/message/sendText/{{ $json.instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.evolutionApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.sendBody) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "7. Responder por WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "1. Entrada WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "2. Filtro y Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Filtro y Config": {
+      "main": [
+        [
+          {
+            "node": "3. Es Audio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Es Audio?": {
+      "main": [
+        [
+          {
+            "node": "3A. Descargar Audio WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "4. Preparar Pedido Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3A. Descargar Audio WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "4. Preparar Pedido Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Preparar Pedido Gemini": {
+      "main": [
+        [
+          {
+            "node": "5. Gemini IA (Texto + Audio)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Gemini IA (Texto + Audio)": {
+      "main": [
+        [
+          {
+            "node": "6. Formatear Respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Formatear Respuesta": {
+      "main": [
+        [
+          {
+            "node": "7. Responder por WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

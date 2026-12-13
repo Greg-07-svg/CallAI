@@ -1,0 +1,86 @@
+# =====================================================================
+# CallAI - Stack Local Día 1 (n8n + Evolution API + Postgres + Redis)
+# =====================================================================
+# Conceptos clave de Docker en este archivo:
+# - services: cada "contenedor" (mini servidor aislado) que levantamos.
+# - volumes: discos persistentes para NO perder datos al apagar la PC.
+# - networks: red privada ("callai-net") donde n8n y evolution-api se
+#   ven por su nombre (ej: http://n8n:5678) sin necesitar túneles externos.
+# =====================================================================
+
+services:
+  # 1. Base de datos para guardar sesiones y mensajes de Evolution API
+  postgres:
+    image: postgres:15-alpine
+    container_name: callai_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - callai-net
+
+  # 2. Caché en memoria requerida por Evolution API v2
+  redis:
+    image: redis:7-alpine
+    container_name: callai_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "no"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - callai-net
+
+  # 3. Evolution API: conecta WhatsApp vía QR y le avisa a n8n por Webhook
+  evolution-api:
+    image: evoapicloud/evolution-api:latest
+    container_name: callai_evolution
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # Acceso desde tu navegador: http://localhost:8080/manager
+    env_file:
+      - .env
+    volumes:
+      - evolution_instances:/evolution/instances
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    networks:
+      - callai-net
+
+  # 4. n8n: cerebro visual donde armamos el recepcionista con IA
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: callai_n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678" # Acceso desde tu navegador: http://localhost:5678
+    environment:
+      - TZ=${TZ}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE}
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - WEBHOOK_URL=http://localhost:5678/
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - callai-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  evolution_instances:
+  n8n_data:
+
+networks:
+  callai-net:
+    driver: bridge
