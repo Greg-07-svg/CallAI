@@ -59,7 +59,7 @@ docker compose stop
    ```powershell
    .\scripts\conectar-whatsapp.ps1 -InstanceName "clinica-central"
    ```
-4. Duplicar el workflow base en `n8n` (a partir de `workflows/recepcionista-base.json`), cargar el prompt del rubro desde `prompts/` con los datos del cliente, poner `MODO_SEGURO_PREFIJO = false` (si es número del negocio) y publicar.
+4. Importar/duplicar el workflow maestro en `n8n` (a partir de `workflows/recepcionista-dia2-agenda.json` y `workflows/recordatorio-24h.json`), conectar su Google Calendar y Google Sheets, cargar el prompt del rubro desde `prompts/` con los datos del cliente, poner `MODO_SEGURO_PREFIJO = false` (si es número dedicado del negocio) y publicar.
 5. Conectar el webhook de la instancia hacia `n8n`:
    ```powershell
    .\scripts\configurar-webhook.ps1
