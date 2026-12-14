@@ -1,0 +1,569 @@
+{
+  "name": "CallAI - Dia 2 Recepcionista Maestro (Memoria + Calendar + Sheets)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "callai-whatsapp",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "d2000001-0001-4000-8000-000000000001",
+      "name": "1. Entrada WhatsApp",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        340
+      ],
+      "webhookId": "callai-whatsapp-dia2"
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// CONFIGURACIÓN RÁPIDA (COMPLETÁ TU API KEY Y TU NÚMERO ACÁ)\n// =====================================================================\nconst GEMINI_API_KEY = 'PEGAR_TU_API_KEY_ACA';\n// Modelos recomendados: 'gemini-3.8-flash' (más inteligente) o 'gemini-3.5-flash-lite' (ultra rápido y sin colas en Free Tier)\nconst GEMINI_MODEL = 'gemini-3.5-flash-lite';\nconst EVOLUTION_API_KEY = 'callai-secret-2026';\n\n// MODO SEGURO (Usando tu WhatsApp PERSONAL):\n// true  = BLOQUEO ESTRICTO: Solo responde en tu chat \"Mensajes contigo mismo\"\n//         (#ia en texto o audios tuyos) y a NUMEROS_DEMO_PERMITIDOS.\n//         Tip: mandá \"#ia reset\" para borrar la memoria y empezar una demo de cero.\n// false = SOLO PARA CHIP DEDICADO DE NEGOCIO: responde a todos los clientes externos.\nconst MODO_SEGURO_PREFIJO = true;\n\n// Tu número con código de país sin '+' (ej: '5493511234567')\nconst MI_NUMERO_WHATSAPP = '';\n\n// Opcional: números externos habilitados para probar la demo (ej: ['5493517654321'])\nconst NUMEROS_DEMO_PERMITIDOS = [];\n\nconst MAX_ANTIGUEDAD_SEGUNDOS = 60;\nconst MEMORIA_EXPIRACION_HORAS = 6;\nconst DURACION_TURNO_MINUTOS_DEFAULT = 30;\nconst NOMBRE_NEGOCIO = 'Clínica Odontológica & Estética Sonrisas';\n\nconst PROMPT_NEGOCIO = `\nSos Laura, la recepcionista virtual de \"${NOMBRE_NEGOCIO}\" en Argentina.\nHablás en español rioplatense (usás \"vos\"), con tono cálido, natural y muy conciso (mensajes cortos ideales para WhatsApp: máximo 3 o 4 líneas).\n\nINFORMACIÓN DEL NEGOCIO:\n- Horarios de atención: Lunes a Viernes de 09:00 a 19:00 hs, Sábados de 09:00 a 13:00 hs. Domingos cerrado.\n- Dirección: Av. San Martín 1240, Centro.\n- Duración estándar de cada turno: 30 minutos.\n- Servicios y valores orientativos:\n  * Consulta + diagnóstico digital: $25.000 ARS\n  * Limpieza dental ultrasónica: $45.000 ARS\n  * Blanqueamiento LED completo: $120.000 ARS\n  * Ortodoncia / Implantes: requiere consulta previa de evaluación ($25.000 ARS).\n- Obras sociales: OSDE, Swiss Medical y particulares (reintegro con factura).\n\nREGLAS PARA AGENDAR TURNOS:\n1. Respondé las dudas puntuales con claridad y sin inventar servicios fuera de la lista.\n2. Antes de ofrecer o confirmar un horario, revisá siempre la lista de TURNOS OCUPADOS que recibís en el contexto para no ofrecer un hueco ocupado ni fuera del horario laboral.\n3. Para agendar necesitás 3 datos confirmados por el paciente: NOMBRE Y APELLIDO, SERVICIO y DÍA + HORA EXACTA.\n4. Si falta alguno de esos datos o el paciente todavía no confirmó la hora exacta, pedíselo amablemente (NO llames a agendar_turno todavía).\n5. Recién cuando tengas los 3 datos y el horario esté libre, llamá a la función \"agendar_turno\".\n`.trim();\n\n// =====================================================================\n// LÓGICA DE FILTRADO BLINDADA + MEMORIA POR CONTACTO\n// =====================================================================\nconst payload = $input.first().json;\nconst body = payload.body || payload;\n\nif (body.event && body.event !== 'messages.upsert') return [];\n\nconst data = body.data;\nif (!data || !data.key || !data.message) return [];\n\n// 0. Filtro anti-sincronización: ignorar mensajes viejos al encender Docker\nconst rawTs = data.messageTimestamp;\nlet msgTsSec = 0;\nif (typeof rawTs === 'number') {\n  msgTsSec = rawTs > 1e12 ? Math.floor(rawTs / 1000) : rawTs;\n} else if (typeof rawTs === 'string' && /^\\d+$/.test(rawTs)) {\n  const parsed = Number(rawTs);\n  msgTsSec = parsed > 1e12 ? Math.floor(parsed / 1000) : parsed;\n} else if (rawTs && typeof rawTs.low === 'number') {\n  msgTsSec = rawTs.low;\n}\nconst nowSec = Math.floor(Date.now() / 1000);\nif (msgTsSec > 0 && (nowSec - msgTsSec) > MAX_ANTIGUEDAD_SEGUNDOS) {\n  return [];\n}\n\nconst remoteJid = data.key.remoteJid || '';\nif (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return [];\n\nconst rawText = (\n  data.message.conversation ||\n  data.message.extendedTextMessage?.text ||\n  ''\n).trim();\nconst isAudio = Boolean(data.message.audioMessage);\n\nif (rawText.startsWith('🤖')) return [];\nif (!rawText && !isAudio) return [];\n\nconst extraerNumero = (jid) => String(jid || '').split('@')[0].split(':')[0].replace(/\\D/g, '');\nconst miNumero = extraerNumero(MI_NUMERO_WHATSAPP) || extraerNumero(body.sender);\nconst numeroChatAlt = extraerNumero(data.key.remoteJidAlt);\nconst numeroChatPrincipal = extraerNumero(remoteJid);\nconst candidatosChat = [numeroChatAlt, numeroChatPrincipal].filter(Boolean);\n\nconst esMiPropioChat = Boolean(miNumero && candidatosChat.includes(miNumero));\nconst permisosNormalizados = NUMEROS_DEMO_PERMITIDOS.map(extraerNumero).filter(Boolean);\nconst esNumeroDemoPermitido = candidatosChat.some((n) => permisosNormalizados.includes(n));\n\nconst fromMe = Boolean(data.key.fromMe);\nlet cleanText = rawText;\n\nif (MODO_SEGURO_PREFIJO) {\n  if (esMiPropioChat) {\n    if (!fromMe) return [];\n    if (!isAudio) {\n      if (!/^#ia\\b/i.test(rawText)) return [];\n      cleanText = rawText.replace(/^#ia\\b/i, '').trim() || 'Hola';\n    }\n  } else if (esNumeroDemoPermitido) {\n    if (fromMe) return [];\n  } else {\n    return [];\n  }\n} else {\n  if (fromMe) return [];\n}\n\nconst targetJid = data.key.remoteJidAlt || remoteJid;\nconst telefonoLimpio = numeroChatAlt || numeroChatPrincipal || targetJid;\nconst sessionKey = telefonoLimpio;\n\n// Memoria persistente en n8n por número de teléfono\nconst store = $getWorkflowStaticData('global');\nif (!store.sessions) store.sessions = {};\n\nlet previousInteractionId = null;\nif (!isAudio && /^(#?reset|reiniciar|borrar memoria)$/i.test(cleanText)) {\n  delete store.sessions[sessionKey];\n  cleanText = 'Hola';\n} else {\n  const saved = store.sessions[sessionKey];\n  const maxAgeMs = MEMORIA_EXPIRACION_HORAS * 3600 * 1000;\n  if (saved && saved.interactionId && (Date.now() - (saved.updatedAt || 0)) < maxAgeMs) {\n    previousInteractionId = saved.interactionId;\n  }\n}\n\nreturn [\n  {\n    json: {\n      instance: body.instance || 'callai-demo',\n      targetJid,\n      telefonoLimpio,\n      sessionKey,\n      previousInteractionId,\n      pushName: data.pushName || 'Paciente',\n      messageId: data.key.id,\n      isAudio,\n      cleanText,\n      inlineBase64: data.message.base64 || data.base64 || '',\n      duracionDefaultMin: DURACION_TURNO_MINUTOS_DEFAULT,\n      nombreNegocio: NOMBRE_NEGOCIO,\n      geminiModel: GEMINI_MODEL,\n      geminiApiKey: GEMINI_API_KEY,\n      evolutionApiKey: EVOLUTION_API_KEY,\n      promptNegocio: PROMPT_NEGOCIO\n    }\n  }\n];"
+      },
+      "id": "d2000001-0002-4000-8000-000000000002",
+      "name": "2. Filtro, Config y Memoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "returnAll": true,
+        "timeMin": "={{ $now.toISO() }}",
+        "timeMax": "={{ $now.plus({ days: 14 }).toISO() }}",
+        "options": {}
+      },
+      "id": "d2000001-0003-4000-8000-000000000003",
+      "name": "3. Leer Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        620,
+        340
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('2. Filtro, Config y Memoria').first().json;\nconst items = $input.all().map((i) => i.json);\n\nconst nowMs = Date.now();\nconst maxMs = nowMs + 14 * 24 * 3600 * 1000;\n\nconst fmtDiaHora = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  weekday: 'long',\n  day: '2-digit',\n  month: '2-digit',\n  year: 'numeric',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n});\n\nconst fmtHora = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n});\n\nconst busySlots = [];\nconst lineasOcupadas = [];\n\nfor (const ev of items) {\n  if (!ev || ev.status === 'cancelled') continue;\n  const startRaw = ev.start?.dateTime || (ev.start?.date ? `${ev.start.date}T00:00:00-03:00` : null);\n  const endRaw = ev.end?.dateTime || (ev.end?.date ? `${ev.end.date}T23:59:59-03:00` : null);\n  if (!startRaw || !endRaw) continue;\n\n  const startMs = new Date(startRaw).getTime();\n  const endMs = new Date(endRaw).getTime();\n  if (Number.isNaN(startMs) || Number.isNaN(endMs)) continue;\n  if (endMs <= nowMs || startMs > maxMs) continue;\n\n  busySlots.push({ startMs, endMs, startRaw, endRaw });\n  lineasOcupadas.push(`- OCUPADO: ${fmtDiaHora.format(new Date(startMs))} a ${fmtHora.format(new Date(endMs))} hs`);\n}\n\nbusySlots.sort((a, b) => a.startMs - b.startMs);\n\nconst textoAgendaOcupada = lineasOcupadas.length > 0\n  ? lineasOcupadas.join('\\n')\n  : 'Ningún turno ocupado en los próximos 14 días (todos los horarios de atención están libres).';\n\nreturn [\n  {\n    json: {\n      ...cfg,\n      busySlots,\n      textoAgendaOcupada\n    }\n  }\n];"
+      },
+      "id": "d2000001-0004-4000-8000-000000000004",
+      "name": "3B. Compactar Agenda",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        840,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.isAudio }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "d2000001-0005-4000-8000-000000000005",
+      "name": "4. Es Audio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1060,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://evolution-api:8080/chat/getBase64FromMediaMessage/{{ $json.instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.evolutionApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"message\": {\n    \"key\": {\n      \"id\": \"{{ $json.messageId }}\"\n    }\n  },\n  \"convertToMp4\": false\n}",
+        "options": {}
+      },
+      "id": "d2000001-0006-4000-8000-000000000006",
+      "name": "4A. Descargar Audio WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1280,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('3B. Compactar Agenda').first().json;\nconst current = $input.first().json;\n\nconst ahora = new Date();\nconst fmtAhora = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  weekday: 'long',\n  day: '2-digit',\n  month: 'long',\n  year: 'numeric',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n}).format(ahora);\n\n// Guía exacta de fechas próximos 14 días para que el modelo jamás erre cálculos de \"mañana\" o \"el jueves\"\nconst fmtGuia = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  weekday: 'long',\n  year: 'numeric',\n  month: '2-digit',\n  day: '2-digit'\n});\nconst guiaFechas = [];\nfor (let d = 0; d < 14; d++) {\n  const fecha = new Date(ahora.getTime() + d * 24 * 3600 * 1000);\n  const partes = fmtGuia.formatToParts(fecha);\n  const get = (t) => partes.find((p) => p.type === t)?.value || '';\n  const etiqueta = d === 0 ? ' (HOY)' : d === 1 ? ' (MAÑANA)' : '';\n  guiaFechas.push(`${get('weekday')} ${get('year')}-${get('month')}-${get('day')}${etiqueta}`);\n}\n\nconst bloqueAgendaVivo = `[\nDATOS DE AGENDA EN TIEMPO REAL (Argentina GMT-3):\n- Fecha y hora actual: ${fmtAhora}\n- Calendario de referencia (YYYY-MM-DD): ${guiaFechas.join(' | ')}\n- Turnos YA OCUPADOS en Google Calendar:\n${ctx.textoAgendaOcupada}\n]`;\n\nlet inputParts = [];\nif (ctx.isAudio) {\n  const rawBase64 = current.base64 || current.data?.base64 || ctx.inlineBase64 || '';\n  const cleanBase64 = rawBase64.replace(/^data:[^;]+(?:;[^;]+)*;base64,/, '');\n  if (!cleanBase64) {\n    throw new Error('No se pudo obtener el audio en Base64 desde Evolution API.');\n  }\n  inputParts = [\n    {\n      type: 'text',\n      text: `${bloqueAgendaVivo}\\n\\nEl paciente (${ctx.pushName}) envió esta nota de voz por WhatsApp. Escuchala y respondé de forma natural (sin decir \"escuché tu audio\"). Si confirma todos los datos de un turno libre, llamá a agendar_turno.`\n    },\n    {\n      type: 'audio',\n      mime_type: 'audio/ogg',\n      data: cleanBase64\n    }\n  ];\n} else {\n  inputParts = [\n    {\n      type: 'text',\n      text: `${bloqueAgendaVivo}\\n\\nMensaje de WhatsApp de ${ctx.pushName}: ${ctx.cleanText}`\n    }\n  ];\n}\n\nconst tools = [\n  {\n    type: 'function',\n    name: 'agendar_turno',\n    description: 'Agenda un turno confirmado en Google Calendar. Usala SOLO cuando ya tengas confirmados: nombre del paciente, servicio y fecha/hora exacta disponible.',\n    parameters: {\n      type: 'object',\n      properties: {\n        nombre_paciente: {\n          type: 'string',\n          description: 'Nombre y apellido del paciente (ej: Martín Gómez)'\n        },\n        servicio: {\n          type: 'string',\n          description: 'Servicio elegido (ej: Limpieza dental ultrasónica)'\n        },\n        inicio_iso: {\n          type: 'string',\n          description: 'Fecha y hora de inicio en formato ISO 8601 con zona horaria -03:00 (ej: 2026-12-15T15:00:00-03:00)'\n        },\n        duracion_minutos: {\n          type: 'integer',\n          description: 'Duración del turno en minutos (por defecto 30)'\n        }\n      },\n      required: ['nombre_paciente', 'servicio', 'inicio_iso']\n    }\n  }\n];\n\nconst geminiBody = {\n  model: ctx.geminiModel || 'gemini-3.8-flash',\n  system_instruction: ctx.promptNegocio,\n  input: inputParts,\n  tools,\n  generation_config: {\n    thinking_level: 'low'\n  }\n};\n\nif (ctx.previousInteractionId) {\n  geminiBody.previous_interaction_id = ctx.previousInteractionId;\n}\n\nreturn [\n  {\n    json: {\n      ...ctx,\n      tools,\n      geminiBody\n    }\n  }\n];"
+      },
+      "id": "d2000001-0007-4000-8000-000000000007",
+      "name": "5. Preparar Pedido Gemini",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.geminiApiKey }}"
+            },
+            {
+              "name": "Api-Revision",
+              "value": "2026-05-20"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {}
+      },
+      "id": "d2000001-0008-4000-8000-000000000008",
+      "name": "6. Gemini IA (Recepcionista)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        1740,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('5. Preparar Pedido Gemini').first().json;\nconst res = $input.first().json;\nconst steps = Array.isArray(res.steps) ? res.steps : [];\n\nconst fcStep = steps.find((s) => s.type === 'function_call' && s.name === 'agendar_turno');\n\nif (!fcStep) {\n  const modelStep = steps.filter((s) => s.type === 'model_output').pop();\n  let replyText = (modelStep?.content || [])\n    .filter((c) => c.type === 'text')\n    .map((c) => c.text)\n    .join('\\n')\n    .trim();\n\n  if (!replyText && Array.isArray(res.outputs)) {\n    replyText = res.outputs\n      .filter((o) => o.type === 'text')\n      .map((o) => o.text)\n      .join('\\n')\n      .trim();\n  }\n\n  if (!replyText) {\n    replyText = '¡Hola! Disculpá, tuve un inconveniente al procesar tu mensaje. ¿Me lo podrías repetir?';\n  }\n\n  // Guardar memoria de interacción completada\n  if (res.id) {\n    const store = $getWorkflowStaticData('global');\n    if (!store.sessions) store.sessions = {};\n    store.sessions[ctx.sessionKey] = {\n      interactionId: res.id,\n      updatedAt: Date.now()\n    };\n  }\n\n  return [\n    {\n      json: {\n        wantsBooking: false,\n        instance: ctx.instance,\n        targetJid: ctx.targetJid,\n        evolutionApiKey: ctx.evolutionApiKey,\n        replyText\n      }\n    }\n  ];\n}\n\n// Si el modelo llamó a agendar_turno:\nconst args = fcStep.arguments || {};\nconst nombrePaciente = String(args.nombre_paciente || ctx.pushName || 'Paciente').trim();\nconst servicioElegido = String(args.servicio || 'Consulta general').trim();\nconst duracionMin = Number(args.duracion_minutos) > 0 ? Number(args.duracion_minutos) : (ctx.duracionDefaultMin || 30);\n\nlet rawIso = String(args.inicio_iso || '').trim();\nif (/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$/.test(rawIso)) {\n  if (rawIso.length === 16) rawIso += ':00';\n  rawIso += '-03:00';\n}\n\nconst startDate = new Date(rawIso);\nif (Number.isNaN(startDate.getTime())) {\n  return [\n    {\n      json: {\n        wantsBooking: false,\n        instance: ctx.instance,\n        targetJid: ctx.targetJid,\n        evolutionApiKey: ctx.evolutionApiKey,\n        replyText: '¿Me podrías confirmar nuevamente el día y la hora exacta que preferís para agendar tu turno?'\n      }\n    }\n  ];\n}\n\nconst startMs = startDate.getTime();\nconst endMs = startMs + duracionMin * 60 * 1000;\nconst endDate = new Date(endMs);\n\n// Doble chequeo anti-solapamiento contra Google Calendar\nconst haySolapamiento = (ctx.busySlots || []).some(\n  (b) => startMs < b.endMs && endMs > b.startMs\n);\n\nif (haySolapamiento) {\n  return [\n    {\n      json: {\n        wantsBooking: false,\n        instance: ctx.instance,\n        targetJid: ctx.targetJid,\n        evolutionApiKey: ctx.evolutionApiKey,\n        replyText: 'Disculpá, justo ese horario figura ocupado en la agenda. ¿Te queda cómodo media hora antes o media hora después?'\n      }\n    }\n  ];\n}\n\nconst fmtLegible = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  weekday: 'long',\n  day: '2-digit',\n  month: '2-digit',\n  year: 'numeric',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n});\n\nconst fechaTurnoLegible = `${fmtLegible.format(startDate)} hs`;\nconst fechaRegistroLegible = `${fmtLegible.format(new Date())} hs`;\n\nreturn [\n  {\n    json: {\n      wantsBooking: true,\n      instance: ctx.instance,\n      targetJid: ctx.targetJid,\n      telefonoLimpio: ctx.telefonoLimpio,\n      sessionKey: ctx.sessionKey,\n      evolutionApiKey: ctx.evolutionApiKey,\n      geminiModel: ctx.geminiModel || 'gemini-3.8-flash',\n      geminiApiKey: ctx.geminiApiKey,\n      promptNegocio: ctx.promptNegocio,\n      tools: ctx.tools,\n      firstInteractionId: res.id,\n      functionCallId: fcStep.id,\n      nombrePaciente,\n      servicioElegido,\n      duracionMin,\n      turnoInicioIso: startDate.toISOString(),\n      turnoFinIso: endDate.toISOString(),\n      fechaTurnoLegible,\n      fechaRegistroLegible,\n      turnoTitulo: `Turno: ${servicioElegido} — ${nombrePaciente}`,\n      turnoDescripcion: `Paciente: ${nombrePaciente}\\nServicio: ${servicioElegido}\\nWhatsApp: ${ctx.telefonoLimpio}\\nWhatsAppJID: ${ctx.targetJid}\\nAgendado automáticamente por CallAI`\n    }\n  }\n];"
+      },
+      "id": "d2000001-0009-4000-8000-000000000009",
+      "name": "7. Evaluar Decisión IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1960,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.wantsBooking }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "d2000001-0010-4000-8000-000000000010",
+      "name": "8. Agendar Turno?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2180,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "calendar": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "start": "={{ $json.turnoInicioIso }}",
+        "end": "={{ $json.turnoFinIso }}",
+        "additionalFields": {
+          "summary": "={{ $json.turnoTitulo }}",
+          "description": "={{ $json.turnoDescripcion }}"
+        }
+      },
+      "id": "d2000001-0011-4000-8000-000000000011",
+      "name": "9A. Crear Evento Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        2420,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const info = $('7. Evaluar Decisión IA').first().json;\nconst ev = $input.first().json;\n\nreturn [\n  {\n    json: {\n      'Fecha Registro': info.fechaRegistroLegible,\n      'Paciente': info.nombrePaciente,\n      'WhatsApp': info.telefonoLimpio,\n      'Servicio': info.servicioElegido,\n      'Fecha y Hora Turno': info.fechaTurnoLegible,\n      'ID Evento': ev.id || ''\n    }\n  }\n];"
+      },
+      "id": "d2000001-0012-4000-8000-000000000012",
+      "name": "9B. Preparar Fila Sheets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {}
+        },
+        "options": {}
+      },
+      "id": "d2000001-0013-4000-8000-000000000013",
+      "name": "9C. Guardar en Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2860,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const info = $('7. Evaluar Decisión IA').first().json;\nconst calEv = $('9A. Crear Evento Google Calendar').first().json;\n\nconst resultadoTool = {\n  ok: true,\n  mensaje: 'Turno creado exitosamente en Google Calendar y registrado en Google Sheets.',\n  evento_id: calEv.id || '',\n  paciente: info.nombrePaciente,\n  servicio: info.servicioElegido,\n  fecha_hora_confirmada: info.fechaTurnoLegible\n};\n\nreturn [\n  {\n    json: {\n      ...info,\n      geminiFollowupBody: {\n        model: info.geminiModel || 'gemini-3.8-flash',\n        previous_interaction_id: info.firstInteractionId,\n        system_instruction: info.promptNegocio,\n        tools: info.tools,\n        generation_config: {\n          thinking_level: 'low'\n        },\n        input: [\n          {\n            type: 'function_result',\n            name: 'agendar_turno',\n            call_id: info.functionCallId,\n            result: [\n              {\n                type: 'text',\n                text: JSON.stringify(resultadoTool)\n              }\n            ]\n          }\n        ]\n      }\n    }\n  }\n];"
+      },
+      "id": "d2000001-0014-4000-8000-000000000014",
+      "name": "10A. Preparar Confirmación IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $json.geminiApiKey }}"
+            },
+            {
+              "name": "Api-Revision",
+              "value": "2026-05-20"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiFollowupBody) }}",
+        "options": {}
+      },
+      "id": "d2000001-0015-4000-8000-000000000015",
+      "name": "10B. Cerrar Turno en Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "position": [
+        3300,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const info = $('7. Evaluar Decisión IA').first().json;\nconst res = $input.first().json;\nconst steps = Array.isArray(res.steps) ? res.steps : [];\n\nconst modelStep = steps.filter((s) => s.type === 'model_output').pop();\nlet replyText = (modelStep?.content || [])\n  .filter((c) => c.type === 'text')\n  .map((c) => c.text)\n  .join('\\n')\n  .trim();\n\nif (!replyText) {\n  replyText = `¡Listo, ${info.nombrePaciente}! Ya quedó agendado tu turno para *${info.servicioElegido}* el *${info.fechaTurnoLegible}*. ¡Te esperamos en Av. San Martín 1240!`;\n}\n\nif (res.id) {\n  const store = $getWorkflowStaticData('global');\n  if (!store.sessions) store.sessions = {};\n  store.sessions[info.sessionKey] = {\n    interactionId: res.id,\n    updatedAt: Date.now()\n  };\n}\n\nreturn [\n  {\n    json: {\n      instance: info.instance,\n      targetJid: info.targetJid,\n      evolutionApiKey: info.evolutionApiKey,\n      replyText\n    }\n  }\n];"
+      },
+      "id": "d2000001-0016-4000-8000-000000000016",
+      "name": "10C. Guardar Memoria Post-Turno",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst finalMessage = `🤖 ${item.replyText}`;\n\nreturn [\n  {\n    json: {\n      instance: item.instance,\n      evolutionApiKey: item.evolutionApiKey,\n      sendBody: {\n        number: item.targetJid,\n        text: finalMessage,\n        delay: 500\n      }\n    }\n  }\n];"
+      },
+      "id": "d2000001-0017-4000-8000-000000000017",
+      "name": "11. Formatear Respuesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3760,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://evolution-api:8080/message/sendText/{{ $json.instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.evolutionApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.sendBody) }}",
+        "options": {}
+      },
+      "id": "d2000001-0018-4000-8000-000000000018",
+      "name": "12. Responder por WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3980,
+        340
+      ]
+    }
+  ],
+  "connections": {
+    "1. Entrada WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "2. Filtro, Config y Memoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Filtro, Config y Memoria": {
+      "main": [
+        [
+          {
+            "node": "3. Leer Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Leer Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "3B. Compactar Agenda",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3B. Compactar Agenda": {
+      "main": [
+        [
+          {
+            "node": "4. Es Audio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4. Es Audio?": {
+      "main": [
+        [
+          {
+            "node": "4A. Descargar Audio WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "5. Preparar Pedido Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4A. Descargar Audio WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "5. Preparar Pedido Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5. Preparar Pedido Gemini": {
+      "main": [
+        [
+          {
+            "node": "6. Gemini IA (Recepcionista)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6. Gemini IA (Recepcionista)": {
+      "main": [
+        [
+          {
+            "node": "7. Evaluar Decisión IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7. Evaluar Decisión IA": {
+      "main": [
+        [
+          {
+            "node": "8. Agendar Turno?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8. Agendar Turno?": {
+      "main": [
+        [
+          {
+            "node": "9A. Crear Evento Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "11. Formatear Respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9A. Crear Evento Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "9B. Preparar Fila Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9B. Preparar Fila Sheets": {
+      "main": [
+        [
+          {
+            "node": "9C. Guardar en Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "9C. Guardar en Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "10A. Preparar Confirmación IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10A. Preparar Confirmación IA": {
+      "main": [
+        [
+          {
+            "node": "10B. Cerrar Turno en Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10B. Cerrar Turno en Gemini": {
+      "main": [
+        [
+          {
+            "node": "10C. Guardar Memoria Post-Turno",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "10C. Guardar Memoria Post-Turno": {
+      "main": [
+        [
+          {
+            "node": "11. Formatear Respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "11. Formatear Respuesta": {
+      "main": [
+        [
+          {
+            "node": "12. Responder por WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

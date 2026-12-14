@@ -16,7 +16,9 @@ CallAI/
 │   ├── conectar-whatsapp.ps1   # Crea instancia en Evolution API y abre el QR
 │   └── configurar-webhook.ps1  # Vincula Evolution API con el webhook interno de n8n
 ├── workflows/
-│   └── recepcionista-base.json # Flujo maestro importable en n8n
+│   ├── recepcionista-base.json        # Día 1: Flujo base WhatsApp (Texto + Audios)
+│   ├── recepcionista-dia2-agenda.json # Día 2: Flujo maestro (Memoria + Google Calendar + Google Sheets)
+│   └── recordatorio-24h.json          # Día 2: Recordatorio automático diario 24 hs antes del turno
 ├── prompts/
 │   ├── odontologia-estetica.md # Prompt base para clínicas, odontólogos y estética
 │   └── inmobiliaria.md         # Prompt base para inmobiliarias y automotoras

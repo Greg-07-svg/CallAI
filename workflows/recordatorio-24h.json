@@ -1,0 +1,126 @@
+{
+  "name": "CallAI - Dia 2 Recordatorio Automatico 24h (Anti-Ausentismo)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "d2000002-0001-4000-8000-000000000001",
+      "name": "1. Todos los días 09:00 hs",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "calendar": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "returnAll": true,
+        "timeMin": "={{ $now.plus({ days: 1 }).startOf('day').toISO() }}",
+        "timeMax": "={{ $now.plus({ days: 1 }).endOf('day').toISO() }}",
+        "options": {}
+      },
+      "id": "d2000002-0002-4000-8000-000000000002",
+      "name": "2. Leer Turnos de Mañana",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.2,
+      "position": [
+        440,
+        300
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// =====================================================================\n// CONFIGURACIÓN DEL RECORDATORIO 24 HS\n// =====================================================================\nconst INSTANCE_NAME = 'callai-demo';\nconst EVOLUTION_API_KEY = 'callai-secret-2026';\nconst NOMBRE_NEGOCIO = 'Clínica Odontológica & Estética Sonrisas';\nconst DIRECCION_NEGOCIO = 'Av. San Martín 1240, Centro';\n\n// Si estás probando con tu WhatsApp personal, dejá MODO_SEGURO = true y poné tu número\n// para que nunca envíe recordatorios de prueba a terceros por accidente.\nconst MODO_SEGURO = true;\nconst MI_NUMERO_WHATSAPP = '';\nconst NUMEROS_DEMO_PERMITIDOS = [];\n\nconst extraerNumero = (s) => String(s || '').split('@')[0].split(':')[0].replace(/\\D/g, '');\nconst permitidos = [MI_NUMERO_WHATSAPP, ...NUMEROS_DEMO_PERMITIDOS].map(extraerNumero).filter(Boolean);\n\nconst fmtHora = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  hour: '2-digit',\n  minute: '2-digit',\n  hour12: false\n});\n\nconst fmtDia = new Intl.DateTimeFormat('es-AR', {\n  timeZone: 'America/Argentina/Buenos_Aires',\n  weekday: 'long',\n  day: '2-digit',\n  month: '2-digit'\n});\n\nconst eventos = $input.all().map((i) => i.json);\nconst salidas = [];\n\nfor (const ev of eventos) {\n  if (!ev || ev.status === 'cancelled' || !ev.start?.dateTime) continue;\n\n  const desc = String(ev.description || '');\n  const jidMatch = desc.match(/WhatsAppJID:\\s*([^\\s\\n]+)/i);\n  const telMatch = desc.match(/WhatsApp:\\s*([+\\d]+)/i);\n  const pacMatch = desc.match(/Paciente:\\s*(.+)/i);\n  const srvMatch = desc.match(/Servicio:\\s*(.+)/i);\n\n  const targetJid = (jidMatch?.[1] || telMatch?.[1] || '').trim();\n  if (!targetJid) continue;\n\n  const numDestino = extraerNumero(targetJid);\n  if (MODO_SEGURO) {\n    // En modo seguro, si configuraste números permitidos solo envía a esos números\n    if (permitidos.length === 0 || !permitidos.includes(numDestino)) {\n      continue;\n    }\n  }\n\n  const inicio = new Date(ev.start.dateTime);\n  const paciente = (pacMatch?.[1] || 'Paciente').trim();\n  const servicio = (srvMatch?.[1] || ev.summary || 'tu consulta').trim();\n\n  const texto = `🤖 ¡Hola ${paciente}! Te escribimos de *${NOMBRE_NEGOCIO}* para recordarte tu turno de mañana *${fmtDia.format(inicio)} a las ${fmtHora.format(inicio)} hs* (${servicio}) en ${DIRECCION_NEGOCIO}.\\n\\nPor favor respondé *CONFIRMO* o avisanos por acá si necesitás reprogramarlo. ¡Te esperamos!`;\n\n  salidas.push({\n    json: {\n      instance: INSTANCE_NAME,\n      evolutionApiKey: EVOLUTION_API_KEY,\n      sendBody: {\n        number: targetJid,\n        text: texto,\n        delay: 1000\n      }\n    }\n  });\n}\n\nreturn salidas;"
+      },
+      "id": "d2000002-0003-4000-8000-000000000003",
+      "name": "3. Armar Mensajes Recordatorio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://evolution-api:8080/message/sendText/{{ $json.instance }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $json.evolutionApiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.sendBody) }}",
+        "options": {}
+      },
+      "id": "d2000002-0004-4000-8000-000000000004",
+      "name": "4. Enviar Recordatorio WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        920,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "1. Todos los días 09:00 hs": {
+      "main": [
+        [
+          {
+            "node": "2. Leer Turnos de Mañana",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2. Leer Turnos de Mañana": {
+      "main": [
+        [
+          {
+            "node": "3. Armar Mensajes Recordatorio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3. Armar Mensajes Recordatorio": {
+      "main": [
+        [
+          {
+            "node": "4. Enviar Recordatorio WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
