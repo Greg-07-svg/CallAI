@@ -1,6 +1,7 @@
 # Manual de Calle — Prospección, Demo y Cierre (Día 3+)
 
 > **Objetivo diario innegociable:** **30 contactos nuevos por día** (15 por Instagram/WhatsApp + 15 por Google Maps o visita presencial). Sin volumen no hay cierres.
+> **Registro diario:** Abrí `docs/tracker-prospeccion.csv` en Excel o subilo a Google Sheets para anotar cada contacto y su fecha de seguimiento.
 
 ---
 

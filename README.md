@@ -12,15 +12,18 @@ CallAI/
 ├── .env                        # Variables locales y credenciales (ignorado por Git)
 ├── docs/
 │   ├── BP.md                   # Business Plan de 14 días, precios y estrategia
-│   └── ventas-dia3.md          # Manual de calle: prospección, demo en vivo y objeciones
+│   ├── ventas-dia3.md          # Manual de calle: prospección, demo en vivo y objeciones
+│   └── tracker-prospeccion.csv # Planilla base para registrar los 30 contactos diarios
 ├── scripts/
 │   ├── nuevo-cliente.ps1       # Clona carpeta y workflows aislados para cada cliente nuevo
 │   ├── conectar-whatsapp.ps1   # Crea instancia en Evolution API y abre el QR
-│   └── configurar-webhook.ps1  # Vincula una instancia con su webhook exclusivo en n8n
+│   ├── configurar-webhook.ps1  # Vincula una instancia con su webhook exclusivo en n8n
+│   └── estado-instancias.ps1   # Panel rápido en consola del estado y webhook de cada cliente
 ├── workflows/
 │   ├── recepcionista-base.json        # Día 1: Flujo base WhatsApp (Texto + Audios + Pausa Humana)
 │   ├── recepcionista-dia2-agenda.json # Día 2: Flujo maestro (Memoria + Pausa Humana + Calendar + Sheets)
-│   └── recordatorio-24h.json          # Día 2: Recordatorio automático diario 24 hs antes del turno
+│   ├── recordatorio-24h.json          # Día 2: Recordatorio automático diario 24 hs antes del turno
+│   └── monitor-instancias.json        # Monitor cada 15 min: alerta si un cliente se desconecta
 ├── prompts/
 │   ├── odontologia-estetica.md # Prompt base para clínicas, odontólogos y estética
 │   └── inmobiliaria.md         # Prompt base para inmobiliarias y automotoras
@@ -37,8 +40,11 @@ CallAI/
 # Prender todos los contenedores en segundo plano
 docker compose up -d
 
-# Ver estado de los servicios
+# Ver estado de los servicios Docker
 docker compose ps
+
+# Ver estado de todas las instancias de WhatsApp y sus webhooks
+.\scripts\estado-instancias.ps1
 
 # Ver logs en vivo (Ctrl+C para salir sin apagar nada)
 docker compose logs -f
@@ -77,6 +83,10 @@ docker compose stop
 - **Comandos manuales desde el celular del negocio:**
   - `#bot off`: Pausa el bot durante 4 hs en ese chat.
   - `#bot on`: Reactiva el bot de inmediato en ese chat.
+
+### Monitoreo Anti-Caídas (WhatsApp + Telegram opcional)
+- Importar y publicar `workflows/monitor-instancias.json` en `n8n` (una sola vez para todo el servidor).
+- Revisa todas las instancias cada **15 minutos**: si algún cliente pasa de `open` a `close`, te manda una alerta inmediata a tu propio WhatsApp (y/o Telegram si cargás `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` en `2. Config Monitor`), repite recién cada 4 hs si sigue caída y te avisa cuando vuelve a `open`.
 
 ---
 
