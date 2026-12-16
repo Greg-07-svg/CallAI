@@ -11,13 +11,15 @@ CallAI/
 ├── docker-compose.yml          # Infraestructura Docker (n8n + Evolution API + Postgres + Redis)
 ├── .env                        # Variables locales y credenciales (ignorado por Git)
 ├── docs/
-│   └── BP.md                   # Business Plan de 14 días, precios y guiones de venta
+│   ├── BP.md                   # Business Plan de 14 días, precios y estrategia
+│   └── ventas-dia3.md          # Manual de calle: prospección, demo en vivo y objeciones
 ├── scripts/
+│   ├── nuevo-cliente.ps1       # Clona carpeta y workflows aislados para cada cliente nuevo
 │   ├── conectar-whatsapp.ps1   # Crea instancia en Evolution API y abre el QR
-│   └── configurar-webhook.ps1  # Vincula Evolution API con el webhook interno de n8n
+│   └── configurar-webhook.ps1  # Vincula una instancia con su webhook exclusivo en n8n
 ├── workflows/
-│   ├── recepcionista-base.json        # Día 1: Flujo base WhatsApp (Texto + Audios)
-│   ├── recepcionista-dia2-agenda.json # Día 2: Flujo maestro (Memoria + Google Calendar + Google Sheets)
+│   ├── recepcionista-base.json        # Día 1: Flujo base WhatsApp (Texto + Audios + Pausa Humana)
+│   ├── recepcionista-dia2-agenda.json # Día 2: Flujo maestro (Memoria + Pausa Humana + Calendar + Sheets)
 │   └── recordatorio-24h.json          # Día 2: Recordatorio automático diario 24 hs antes del turno
 ├── prompts/
 │   ├── odontologia-estetica.md # Prompt base para clínicas, odontólogos y estética
@@ -53,17 +55,28 @@ docker compose stop
 
 ## Alta Rápida de un Cliente Nuevo
 
-1. Cobrar el **50% de seña**.
-2. Duplicar `clientes/_plantilla` con el nombre del negocio (ej. `clientes/clinica-central`) y completar `onboarding.md`.
-3. Crear su instancia de WhatsApp y escanear su QR:
+1. Cobrar el **50% de seña** (ver guiones y objeciones en `docs/ventas-dia3.md`).
+2. Generar la carpeta privada del cliente y sus workflows aislados (`clientes/<slug>` está ignorado por Git para proteger datos reales):
+   ```powershell
+   .\scripts\nuevo-cliente.ps1 -Slug "clinica-central" -NombreNegocio "Clínica Central" -Rubro "odontologia"
+   ```
+   *(Usar `-Rubro "inmobiliaria"` para inmobiliarias/automotoras).*
+3. Completar `clientes/clinica-central/onboarding.md` y volcar sus precios/horarios y `GEMINI_API_KEY` en `clientes/clinica-central/workflow-recepcionista.json`.
+4. Crear su instancia de WhatsApp y escanear su QR:
    ```powershell
    .\scripts\conectar-whatsapp.ps1 -InstanceName "clinica-central"
    ```
-4. Importar/duplicar el workflow maestro en `n8n` (a partir de `workflows/recepcionista-dia2-agenda.json` y `workflows/recordatorio-24h.json`), conectar su Google Calendar y Google Sheets, cargar el prompt del rubro desde `prompts/` con los datos del cliente, poner `MODO_SEGURO_PREFIJO = false` (si es número dedicado del negocio) y publicar.
-5. Conectar el webhook de la instancia hacia `n8n`:
+5. Importar los 2 JSON de `clientes/clinica-central/` en `n8n`, seleccionar su Google Calendar y Google Sheets, y **Publicar**.
+6. Vincular el webhook exclusivo de esa instancia (`/webhook/callai-clinica-central`) sin pisar otros clientes:
    ```powershell
-   .\scripts\configurar-webhook.ps1
+   .\scripts\configurar-webhook.ps1 -InstanceName "clinica-central"
    ```
+
+### Control de Intervención Humana (Human Handoff)
+- **Automático (en WhatsApp de cliente real):** Si el dueño o secretaria responde manualmente desde el celular del negocio (texto, audio o archivo), el bot detecta la intervención y **se pausa solo por 4 horas en ese chat** para no interrumpir.
+- **Comandos manuales desde el celular del negocio:**
+  - `#bot off`: Pausa el bot durante 4 hs en ese chat.
+  - `#bot on`: Reactiva el bot de inmediato en ese chat.
 
 ---
 
