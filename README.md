@@ -13,7 +13,7 @@ CallAI/
 ├── docs/
 │   ├── BP.md                   # Business Plan de 14 días, precios y estrategia
 │   ├── ventas-dia3.md          # Manual de calle: prospección, demo en vivo y objeciones
-│   └── tracker-prospeccion.csv # Planilla base para registrar los 30 contactos diarios
+│   └── tracker-prospeccion.xlsx # Excel con prospectos relevados y control de cobranzas
 ├── scripts/
 │   ├── nuevo-cliente.ps1       # Clona carpeta y workflows aislados para cada cliente nuevo
 │   ├── conectar-whatsapp.ps1   # Crea instancia en Evolution API y abre el QR
